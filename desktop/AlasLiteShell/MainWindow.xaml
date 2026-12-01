@@ -1,0 +1,33 @@
+<Window x:Class="AlasLiteShell.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="ALAS Lite"
+        Icon="pack://application:,,,/icon.ico"
+        Width="1280"
+        Height="840"
+        MinWidth="420"
+        MinHeight="620"
+        WindowStartupLocation="CenterScreen"
+        Background="#0B1120">
+  <Grid>
+    <wv2:WebView2 x:Name="WebView" Visibility="Collapsed" />
+
+    <StackPanel x:Name="LoadingPanel"
+                VerticalAlignment="Center"
+                HorizontalAlignment="Center"
+                Margin="24">
+      <TextBlock x:Name="StatusText"
+                 Text="正在启动 ALAS Lite 服务..."
+                 Foreground="#E2E8F0"
+                 FontSize="15"
+                 HorizontalAlignment="Center" />
+      <TextBlock x:Name="SubStatusText"
+                 Text="Per-Monitor V2 HiDPI · Edge WebView2"
+                 Foreground="#94A3B8"
+                 FontSize="12"
+                 Margin="0,8,0,0"
+                 HorizontalAlignment="Center" />
+    </StackPanel>
+  </Grid>
+</Window>

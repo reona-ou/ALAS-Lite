@@ -1,0 +1,17 @@
+{
+  "name": "ALAS Lite WebUI",
+  "short_name": "ALAS Lite",
+  "description": "AzurLaneAutoScript 轻量化异步 Web 控制台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

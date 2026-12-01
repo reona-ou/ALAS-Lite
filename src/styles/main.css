@@ -1,0 +1,141 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --surface-canvas: light-dark(#f8fafc, #0b1120);
+  --surface-panel: light-dark(#ffffff, #111827);
+  --surface-elevated: light-dark(#f1f5f9, #1e293b);
+  --surface-terminal: light-dark(#0f172a, #060a14);
+
+  --text-primary: light-dark(#0f172a, #f1f5f9);
+  --text-secondary: light-dark(#475569, #94a3b8);
+  --text-muted: light-dark(#64748b, #64748b);
+
+  --border-subtle: light-dark(#e2e8f0, #1e293b);
+  --border-strong: light-dark(#cbd5e1, #334155);
+
+  --accent-primary: light-dark(#2563eb, #38bdf8);
+  --accent-contrast: light-dark(#ffffff, #082f49);
+
+  --status-running: light-dark(#16a34a, #4ade80);
+  --status-inactive: light-dark(#64748b, #94a3b8);
+  --status-warning: light-dark(#d97706, #fbbf24);
+  --status-error: light-dark(#dc2626, #f87171);
+
+  --scrollbar-track: light-dark(#e2e8f0, #0f172a);
+  --scrollbar-thumb: light-dark(#94a3b8, #475569);
+
+  accent-color: var(--accent-primary);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+/* Fallback for browsers without light-dark() */
+@supports not (color: light-dark(white, black)) {
+  :root {
+    --surface-canvas: #f8fafc;
+    --surface-panel: #ffffff;
+    --surface-elevated: #f1f5f9;
+    --surface-terminal: #0f172a;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --border-subtle: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --accent-primary: #2563eb;
+    --accent-contrast: #ffffff;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface-canvas: #0b1120;
+      --surface-panel: #111827;
+      --surface-elevated: #1e293b;
+      --surface-terminal: #060a14;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --border-subtle: #1e293b;
+      --border-strong: #334155;
+      --accent-primary: #38bdf8;
+      --accent-contrast: #082f49;
+    }
+  }
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+  min-block-size: 100dvb;
+}
+
+.layout-region {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px auto 600px;
+}
+
+@supports not (content-visibility: auto) {
+  .layout-region {
+    contain: layout style paint;
+  }
+}
+
+.terminal-scroller {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  color-scheme: dark;
+  scrollbar-color: #475569 #060a14;
+}
+
+.field-control {
+  background-color: var(--surface-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  font: inherit;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.field-control:focus-visible,
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.field-control:is(:user-invalid, [aria-invalid="true"]) {
+  border-color: var(--status-error);
+}
+
+.field-control:user-valid:not([type="checkbox"]) {
+  border-color: var(--status-running);
+}
+
+dialog::backdrop {
+  background: rgb(2 6 23 / 0.6);
+  backdrop-filter: blur(3px);
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}

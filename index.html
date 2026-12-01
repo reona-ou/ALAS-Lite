@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var scheme = localStorage.getItem('alas-color-scheme');
+        if (scheme === 'light' || scheme === 'dark' || scheme === 'light dark') {
+          document.querySelector('meta[name="color-scheme"]').content = scheme;
+        }
+      } catch (e) {}
+    </script>
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="description" content="AzurLaneAutoScript 轻量化控制台" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>ALAS Lite WebUI</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

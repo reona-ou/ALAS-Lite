@@ -1,0 +1,23 @@
+# Dependencies & build
+node_modules/
+dist/
+release/
+.vite/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.tsbuildinfo
+desktop/*/bin/
+desktop/*/obj/
+
+# Reference & temp
+ref/
+tmp/
+
+# Backups
+*.bak-*
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+*.local
