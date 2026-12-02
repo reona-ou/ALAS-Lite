@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import atexit
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -27,6 +28,51 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
+
+
+def release_adb(root: Path = ROOT, deploy_cfg: Optional[dict] = None) -> None:
+    """Stop the ADB server started by ALAS so adb.exe locks and ports are released on exit."""
+    candidates = []
+    if deploy_cfg and deploy_cfg.get("AdbExecutable"):
+        raw = str(deploy_cfg["AdbExecutable"]).strip()
+        if raw:
+            p = Path(raw)
+            candidates.append(p if p.is_absolute() else (root / p))
+
+    candidates.append(
+        root / "toolkit" / "Lib" / "site-packages" / "adbutils" / "binaries" / "adb.exe"
+    )
+    candidates.append(root / "toolkit" / "adb.exe")
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    seen = set()
+    for candidate in candidates:
+        try:
+            resolved = str(candidate.resolve())
+        except Exception:
+            resolved = str(candidate)
+        if resolved in seen or not candidate.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            subprocess.run(
+                [resolved, "kill-server"],
+                cwd=str(root),
+                timeout=2,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            return
+        except Exception:
+            pass
+
+    try:
+        import adbutils  # type: ignore
+
+        adbutils.adb.server_kill()
+    except Exception:
+        pass
 
 
 def has_alas_core(root: Path = ROOT) -> bool:
@@ -103,7 +149,13 @@ def build_alas_lite_app(
     if getattr(updater, "event", None) is None and getattr(State, "manager", None) is not None:
         updater.event = State.manager.Event()
 
+    cleaned_up = False
+
     def _cleanup_alas() -> None:
+        nonlocal cleaned_up
+        if cleaned_up:
+            return
+        cleaned_up = True
         for pm in list(ProcessManager._processes.values()):
             try:
                 pm.stop()
@@ -113,6 +165,7 @@ def build_alas_lite_app(
             State.clearup()
         except Exception:
             pass
+        release_adb(ROOT, deploy_cfg)
 
     atexit.register(_cleanup_alas)
 
@@ -136,6 +189,7 @@ def build_alas_lite_app(
         deep_set_fn=deep_set,
         dist_dir=resolved_dist,
         enable_auto_update=enable_auto_update,
+        on_shutdown_fn=_cleanup_alas,
     )
     return app, deploy_cfg
 

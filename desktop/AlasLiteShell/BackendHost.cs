@@ -73,30 +73,15 @@ public sealed class BackendHost : IDisposable
         return null;
     }
 
-    private int ReadPreferredPort()
-    {
-        var deployFile = Path.Combine(RootDir, "config", "deploy.yaml");
-        if (!File.Exists(deployFile)) return 22267;
-        foreach (var rawLine in File.ReadLines(deployFile))
-        {
-            var line = rawLine.Split('#', 2)[0];
-            var m = Regex.Match(line, @"^\s*WebuiPort\s*:\s*(\d+)\s*$");
-            if (m.Success && int.TryParse(m.Groups[1].Value, out var port) && port > 0 && port < 65536)
-            {
-                return port;
-            }
-        }
-        return 22267;
-    }
-
-    public string? ReadDeployPassword()
+    private string? ReadDeployScalar(string key)
     {
         var deployFile = Path.Combine(RootDir, "config", "deploy.yaml");
         if (!File.Exists(deployFile)) return null;
+        var pattern = $@"^\s*{Regex.Escape(key)}\s*:\s*(.*?)\s*$";
         foreach (var rawLine in File.ReadLines(deployFile))
         {
             var line = rawLine.Split('#', 2)[0];
-            var m = Regex.Match(line, @"^\s*Password\s*:\s*(.*?)\s*$");
+            var m = Regex.Match(line, pattern);
             if (!m.Success) continue;
 
             var val = m.Groups[1].Value.Trim();
@@ -113,6 +98,44 @@ public sealed class BackendHost : IDisposable
                 return null;
             }
             return val;
+        }
+        return null;
+    }
+
+    private int ReadPreferredPort()
+    {
+        var raw = ReadDeployScalar("WebuiPort");
+        return int.TryParse(raw, out var port) && port > 0 && port < 65536 ? port : 22267;
+    }
+
+    public string? ReadDeployPassword() => ReadDeployScalar("Password");
+
+    public string? ResolveAdbExecutable()
+    {
+        var candidates = new List<string>();
+        var configured = ReadDeployScalar("AdbExecutable");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var normalized = configured.Replace('/', Path.DirectorySeparatorChar);
+            candidates.Add(Path.IsPathRooted(normalized) ? normalized : Path.Combine(RootDir, normalized));
+        }
+        candidates.Add(Path.Combine(RootDir, "toolkit", "Lib", "site-packages", "adbutils", "binaries", "adb.exe"));
+        candidates.Add(Path.Combine(RootDir, "toolkit", "adb.exe"));
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                var full = Path.GetFullPath(candidate);
+                if (File.Exists(full))
+                {
+                    return full;
+                }
+            }
+            catch
+            {
+                // Ignore malformed path
+            }
         }
         return null;
     }
@@ -228,6 +251,83 @@ public sealed class BackendHost : IDisposable
         throw new TimeoutException("等待后端服务就绪超时，请检查 log\\alas_lite_shell.log。");
     }
 
+    private void RequestGracefulShutdown()
+    {
+        if (!_started || Port <= 0) return;
+        try
+        {
+            using var handler = new SocketsHttpHandler { UseProxy = false };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(1200) };
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/system/shutdown");
+            var password = ReadDeployPassword();
+            if (!string.IsNullOrEmpty(password))
+            {
+                req.Headers.TryAddWithoutValidation("X-ALAS-Token", password);
+            }
+            using var _ = http.Send(req);
+        }
+        catch
+        {
+            // Fallback to process kill below
+        }
+    }
+
+    public void ReleaseAdb()
+    {
+        var adbExe = ResolveAdbExecutable();
+        if (!string.IsNullOrEmpty(adbExe))
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = adbExe,
+                    Arguments = "kill-server",
+                    WorkingDirectory = RootDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var proc = Process.Start(psi);
+                proc?.WaitForExit(2000);
+            }
+            catch
+            {
+                // Best-effort adb kill-server
+            }
+        }
+
+        // Ensure no bundled adb.exe inside RootDir keeps holding directory locks
+        var rootPrefix = Path.GetFullPath(RootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                         + Path.DirectorySeparatorChar;
+        try
+        {
+            foreach (var proc in Process.GetProcessesByName("adb"))
+            {
+                using (proc)
+                {
+                    try
+                    {
+                        var filePath = proc.MainModule?.FileName;
+                        if (!string.IsNullOrEmpty(filePath) &&
+                            Path.GetFullPath(filePath).StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            proc.Kill();
+                            proc.WaitForExit(1000);
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore inaccessible or already exited process
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup
+        }
+    }
+
     public void Dispose()
     {
         _disposing = true;
@@ -235,8 +335,16 @@ public sealed class BackendHost : IDisposable
         {
             if (_process is { HasExited: false })
             {
-                _process.Kill(entireProcessTree: true);
-                _process.WaitForExit(2000);
+                RequestGracefulShutdown();
+                if (!_process.WaitForExit(600))
+                {
+                    _process.Kill(entireProcessTree: true);
+                    _process.WaitForExit(2000);
+                }
+            }
+            if (_started)
+            {
+                ReleaseAdb();
             }
         }
         catch

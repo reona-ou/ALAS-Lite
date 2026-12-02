@@ -35,6 +35,7 @@ def read_deploy_settings(deploy_file: Path) -> Dict[str, Any]:
         "EnableReload": False,
         "PythonExecutable": None,
         "GitExecutable": None,
+        "AdbExecutable": None,
     }
     if not deploy_file.exists():
         return defaults
@@ -350,6 +351,7 @@ def create_standalone_app(
     enable_auto_update: bool = False,
 ):
     from backend.api_lite import create_lite_app
+    from backend.launch_lite import release_adb
 
     arg_dir, i18n_dir, tpl_file = resolve_schema_dirs(root)
     config_dir = root / "config"
@@ -456,4 +458,5 @@ def create_standalone_app(
         deep_set_fn=deep_set,
         dist_dir=dist_dir,
         enable_auto_update=enable_auto_update,
+        on_shutdown_fn=lambda: release_adb(root, deploy_cfg),
     )

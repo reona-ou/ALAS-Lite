@@ -514,3 +514,49 @@ def test_frontend_updater_migration_and_startup_auto_update(tmp_path: Path) -> N
         cfg_res = client.post("/api/updater/frontend/config", json={"auto_update": False})
         assert cfg_res.status_code == 200
         assert cfg_res.json()["auto_update"] is False
+
+
+def test_system_shutdown_stops_instances_and_runs_hook(tmp_path: Path) -> None:
+    FakeProcessManager._instances.clear()
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "alas.json").write_text("{}", encoding="utf-8")
+
+    pm = FakeProcessManager.get_manager("alas")
+    pm.start()
+    assert pm.alive is True
+
+    shutdown_calls: List[int] = []
+    state_obj = SimpleNamespace(
+        deploy_config=SimpleNamespace(Password=None, Language="zh-CN", Theme="default", EnableReload=False),
+        electron=False,
+    )
+    app = create_lite_app(
+        process_manager_cls=FakeProcessManager,
+        config_cls=lambda n, task=None: SimpleNamespace(data={}),
+        config_updater_cls=object,
+        updater=SimpleNamespace(state=0, has_update=False, event=None),
+        state=state_obj,
+        alas_instance_fn=lambda: ["alas"],
+        alas_template_fn=lambda: ["template-alas"],
+        get_config_mod_fn=lambda n: "alas",
+        filepath_config_fn=lambda n, m="alas": str(cfg_dir / f"{n}.json"),
+        filepath_args_fn=lambda n, m="alas": str(ARG_DIR / f"{n}.json"),
+        filepath_i18n_fn=lambda l, m="alas": str(I18N_DIR / f"{l}.json"),
+        read_file_fn=lambda p: json.loads(Path(p).read_text(encoding="utf-8")),
+        write_file_fn=lambda p, d: Path(p).write_text(json.dumps(d), encoding="utf-8"),
+        deep_get_fn=_deep_get,
+        deep_set_fn=_deep_set,
+        dist_dir=ROOT / "dist",
+        on_shutdown_fn=lambda: shutdown_calls.append(1),
+    )
+
+    with TestClient(app) as client:
+        res = client.post("/api/system/shutdown")
+        assert res.status_code == 200
+        assert res.json() == {"ok": True}
+        assert pm.alive is False
+        assert len(shutdown_calls) == 1
+
+    # Lifespan exit must not double-run the shutdown hook
+    assert len(shutdown_calls) == 1

@@ -104,6 +104,7 @@ def create_lite_app(
     frontend_updater: Any = None,
     enable_auto_update: bool = False,
     auto_update_delay: float = 1.5,
+    on_shutdown_fn: Any = None,
 ) -> Starlette:
     """Create a Starlette ASGI app exposing /api/*, /ws/*, and static SPA assets."""
     hub = LogHub(get_manager=process_manager_cls.get_manager)
@@ -118,6 +119,25 @@ def create_lite_app(
         "frontend_message": "",
     }
     auto_update_task: Optional[asyncio.Task[None]] = None
+    shutdown_ran = False
+
+    def _run_shutdown_hook() -> None:
+        nonlocal shutdown_ran
+        if shutdown_ran:
+            return
+        shutdown_ran = True
+        for name in list(alas_instance_fn()):
+            try:
+                pm = process_manager_cls.get_manager(name)
+                if getattr(pm, "alive", False):
+                    pm.stop()
+            except Exception:
+                pass
+        if on_shutdown_fn is not None:
+            try:
+                on_shutdown_fn()
+            except Exception:
+                pass
 
     def _require_auth(request: Request) -> Optional[Response]:
         password = getattr(state.deploy_config, "Password", None)
@@ -146,6 +166,14 @@ def create_lite_app(
         if not password or body.get("password") == str(password):
             return JSONResponse({"ok": True})
         return JSONResponse({"ok": False, "detail": "Invalid password"}, status_code=401)
+
+    async def api_system_shutdown(request: Request) -> Response:
+        err = _require_auth(request)
+        if err:
+            return err
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, _run_shutdown_hook)
+        return JSONResponse({"ok": True})
 
     async def api_list_instances(request: Request) -> Response:
         err = _require_auth(request)
@@ -572,6 +600,7 @@ def create_lite_app(
 
     routes: List[Any] = [
         Route("/api/system", api_system_info, methods=["GET"]),
+        Route("/api/system/shutdown", api_system_shutdown, methods=["POST"]),
         Route("/api/auth/verify", api_auth_verify, methods=["POST"]),
         Route("/api/instances", api_list_instances, methods=["GET"]),
         Route("/api/instances", api_create_instance, methods=["POST"]),
@@ -710,6 +739,8 @@ def create_lite_app(
             with contextlib.suppress(asyncio.CancelledError):
                 await auto_update_task
         await hub.stop()
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, _run_shutdown_hook)
 
     starlette_params = inspect.signature(Starlette.__init__).parameters
     if "on_startup" in starlette_params:
