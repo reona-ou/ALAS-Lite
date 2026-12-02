@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { verifyPassword } from './services/api';
 import { useAppState } from './composables/useAppState';
 import { useTheme } from './composables/useTheme';
@@ -23,8 +23,36 @@ const { toggleQuick } = useTheme();
 const passwordInput = ref('');
 const authError = ref('');
 
+interface WebViewBridge {
+  postMessage: (msg: unknown) => void;
+  addEventListener?: (type: 'message', listener: (ev: { data?: any }) => void) => void;
+  removeEventListener?: (type: 'message', listener: (ev: { data?: any }) => void) => void;
+}
+
+function getWebViewBridge(): WebViewBridge | undefined {
+  return (window as unknown as { chrome?: { webview?: WebViewBridge } }).chrome?.webview;
+}
+
+const hasTrayBridge = Boolean(getWebViewBridge()?.postMessage);
+
+function minimizeToTray() {
+  getWebViewBridge()?.postMessage({ type: 'minimize-to-tray' });
+}
+
+function handleHostMessage(ev: { data?: any }) {
+  const data = ev?.data;
+  if (data && data.type === 'focus-instance' && typeof data.name === 'string') {
+    void selectInstance(data.name, 'overview');
+  }
+}
+
 onMounted(() => {
   bootstrapApp();
+  getWebViewBridge()?.addEventListener?.('message', handleHostMessage);
+});
+
+onUnmounted(() => {
+  getWebViewBridge()?.removeEventListener?.('message', handleHostMessage);
 });
 
 const menuGroups = computed(() => {
@@ -119,6 +147,16 @@ function stateDotClass(code: number): string {
           <option value="en-US">EN</option>
           <option value="ja-JP">日本語</option>
         </select>
+
+        <button
+          v-if="hasTrayBridge"
+          type="button"
+          class="rounded-lg border border-(--border-strong) bg-(--surface-elevated) px-2.5 py-1 text-xs cursor-pointer"
+          title="缩到右下角托盘后台运行"
+          @click="minimizeToTray"
+        >
+          缩到右下角
+        </button>
 
         <button
           type="button"
