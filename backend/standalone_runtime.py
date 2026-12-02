@@ -343,7 +343,12 @@ class StandaloneUpdaterService:
         }
 
 
-def create_standalone_app(root: Path, deploy_cfg: Dict[str, Any], dist_dir: Path):
+def create_standalone_app(
+    root: Path,
+    deploy_cfg: Dict[str, Any],
+    dist_dir: Path,
+    enable_auto_update: bool = False,
+):
     from backend.api_lite import create_lite_app
 
     arg_dir, i18n_dir, tpl_file = resolve_schema_dirs(root)
@@ -353,9 +358,13 @@ def create_standalone_app(root: Path, deploy_cfg: Dict[str, Any], dist_dir: Path
     if not alas_json.exists() and tpl_file.exists():
         alas_json.write_text(tpl_file.read_text(encoding="utf-8"), encoding="utf-8")
 
+    NON_INSTANCE_STEMS = {"lite_updater", "shell_settings"}
+
     def alas_instance() -> List[str]:
         names = sorted(
-            p.stem for p in config_dir.glob("*.json") if not p.stem.startswith("template")
+            p.stem
+            for p in config_dir.glob("*.json")
+            if not p.stem.startswith("template") and p.stem not in NON_INSTANCE_STEMS
         )
         return names or ["alas"]
 
@@ -446,4 +455,5 @@ def create_standalone_app(root: Path, deploy_cfg: Dict[str, Any], dist_dir: Path
         deep_get_fn=deep_get,
         deep_set_fn=deep_set,
         dist_dir=dist_dir,
+        enable_auto_update=enable_auto_update,
     )

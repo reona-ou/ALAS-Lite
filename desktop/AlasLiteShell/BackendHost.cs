@@ -137,7 +137,7 @@ public sealed class BackendHost : IDisposable
         }
     }
 
-    public async Task StartAsync(CancellationToken ct = default)
+    public async Task StartAsync(bool disableAutoUpdate = false, CancellationToken ct = default)
     {
         if (IsInsideTempArchiveDir(RootDir))
         {
@@ -159,10 +159,11 @@ public sealed class BackendHost : IDisposable
             AutoFlush = true,
         };
 
+        var extraArgs = disableAutoUpdate ? " --no-auto-update" : string.Empty;
         var psi = new ProcessStartInfo
         {
             FileName = pythonExe,
-            Arguments = $"-m backend.launch_lite --host 127.0.0.1 --port {Port}",
+            Arguments = $"-m backend.launch_lite --host 127.0.0.1 --port {Port}{extraArgs}",
             WorkingDirectory = RootDir,
             UseShellExecute = false,
             CreateNoWindow = true,

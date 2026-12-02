@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { verifyPassword } from './services/api';
+import { fetchAutoUpdateStatus, verifyPassword } from './services/api';
 import { useAppState } from './composables/useAppState';
 import { useTheme } from './composables/useTheme';
+import { getWebViewBridge, hasDesktopBridge, postDesktopCommand } from './utils/desktopBridge';
 import HomeAndDevelopView from './components/HomeAndDevelopView.vue';
 import InstanceManageView from './components/InstanceManageView.vue';
 import LogTerminal from './components/LogTerminal.vue';
@@ -15,28 +16,22 @@ const {
   activeInstanceName,
   t,
   bootstrapApp,
+  refreshInstances,
   selectInstance,
   setLanguage,
+  showToast,
 } = useAppState();
 const { toggleQuick } = useTheme();
 
 const passwordInput = ref('');
 const authError = ref('');
-
-interface WebViewBridge {
-  postMessage: (msg: unknown) => void;
-  addEventListener?: (type: 'message', listener: (ev: { data?: any }) => void) => void;
-  removeEventListener?: (type: 'message', listener: (ev: { data?: any }) => void) => void;
-}
-
-function getWebViewBridge(): WebViewBridge | undefined {
-  return (window as unknown as { chrome?: { webview?: WebViewBridge } }).chrome?.webview;
-}
-
-const hasTrayBridge = Boolean(getWebViewBridge()?.postMessage);
+const hasTrayBridge = hasDesktopBridge();
+let autoUpdatePollTimer: ReturnType<typeof setTimeout> | null = null;
+let lastCoreNotified = false;
+let lastFeNotified = false;
 
 function minimizeToTray() {
-  getWebViewBridge()?.postMessage({ type: 'minimize-to-tray' });
+  postDesktopCommand('minimize-to-tray');
 }
 
 function handleHostMessage(ev: { data?: any }) {
@@ -46,12 +41,42 @@ function handleHostMessage(ev: { data?: any }) {
   }
 }
 
-onMounted(() => {
-  bootstrapApp();
+async function pollStartupAutoUpdate(attempts = 0) {
+  if (!state.authenticated || attempts > 35) return;
+  try {
+    const status = await fetchAutoUpdateStatus();
+    if (status.core_status === 'updated' && !lastCoreNotified) {
+      lastCoreNotified = true;
+      showToast(status.core_message || 'ALAS 本体已自动更新至最新版本', 'success');
+      void refreshInstances();
+    }
+    if (status.frontend_status === 'update_ready' && !lastFeNotified) {
+      lastFeNotified = true;
+      showToast(status.frontend_message || 'ALAS Lite 更新已就绪，正在自动重启...', 'success');
+      postDesktopCommand('prepare-for-update');
+      return;
+    }
+    if (status.running) {
+      autoUpdatePollTimer = setTimeout(() => {
+        void pollStartupAutoUpdate(attempts + 1);
+      }, 2000);
+    }
+  } catch {
+    // Silent check failure
+  }
+}
+
+onMounted(async () => {
+  await bootstrapApp();
+  void pollStartupAutoUpdate(0);
   getWebViewBridge()?.addEventListener?.('message', handleHostMessage);
 });
 
 onUnmounted(() => {
+  if (autoUpdatePollTimer) {
+    clearTimeout(autoUpdatePollTimer);
+    autoUpdatePollTimer = null;
+  }
   getWebViewBridge()?.removeEventListener?.('message', handleHostMessage);
 });
 
@@ -98,6 +123,7 @@ async function submitAuth() {
   if (ok) {
     passwordInput.value = '';
     await bootstrapApp();
+    void pollStartupAutoUpdate(0);
   } else {
     authError.value = '密码错误';
   }

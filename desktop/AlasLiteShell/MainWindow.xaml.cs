@@ -201,7 +201,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            await _backend.StartAsync(_cts.Token);
+            await _backend.StartAsync(disableAutoUpdate: _smokeMode, ct: _cts.Token);
 
             if (_smokeMode)
             {
@@ -220,6 +220,8 @@ public partial class MainWindow : Window
                 Dispatcher.BeginInvoke(() => OnTaskInterrupted(name, summary));
             _monitor.StatusSummaryChanged += (running, error) =>
                 Dispatcher.BeginInvoke(() => _trayHost?.UpdateStatusTooltip(running, error));
+            _monitor.UpdateReadyDetected += () =>
+                Dispatcher.BeginInvoke(ExitApplication);
             _monitor.Start();
 
             var cacheDir = Path.Combine(_backend.RootDir, "config", "webview2_cache");
@@ -269,6 +271,10 @@ public partial class MainWindow : Window
             if (type == "minimize-to-tray")
             {
                 HideToTray(showHint: true);
+            }
+            else if (type == "prepare-for-update")
+            {
+                ExitApplication();
             }
         }
         catch

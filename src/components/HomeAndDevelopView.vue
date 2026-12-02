@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   applyFrontendUpdate,
   checkFrontendUpdate,
+  fetchAutoUpdateStatus,
   fetchFrontendUpdaterStatus,
   fetchUpdaterStatus,
+  saveFrontendUpdaterConfig,
   saveFrontendUpdaterRepo,
   triggerUpdaterAction,
 } from '../services/api';
 import { useAppState } from '../composables/useAppState';
 import { useTheme, type ColorSchemePreference } from '../composables/useTheme';
-import type { FrontendUpdaterStatus, UpdaterStatus } from '../types/alas';
+import { postDesktopCommand } from '../utils/desktopBridge';
+import type { AutoUpdateStatus, FrontendUpdaterStatus, UpdaterStatus } from '../types/alas';
 
 const props = defineProps<{
   mode: 'home' | 'updater';
@@ -32,20 +35,50 @@ const feUpdater = ref<FrontendUpdaterStatus>({
   current_version: '0.1.0',
   mode: 'full',
   repository: '',
+  auto_update: true,
   has_update: false,
 });
+const autoUpdateInfo = ref<AutoUpdateStatus | null>(null);
 const feRepoInput = ref('');
 const loadingFeCheck = ref(false);
 const applyingFeUpdate = ref(false);
+const restartStalled = ref(false);
+let restartStallTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function refreshUpdater() {
   try {
-    const [core, fe] = await Promise.all([fetchUpdaterStatus(), fetchFrontendUpdaterStatus()]);
+    const [core, fe, autoSt] = await Promise.all([
+      fetchUpdaterStatus(),
+      fetchFrontendUpdaterStatus(),
+      fetchAutoUpdateStatus(),
+    ]);
     updaterInfo.value = core;
     feUpdater.value = fe;
     feRepoInput.value = fe.repository || '';
+    autoUpdateInfo.value = autoSt;
   } catch {
     // Ignore
+  }
+}
+
+function coreStateLabel(raw: number | string): string {
+  if (raw === 0) return t('Gui.Update.UpToDate', '已是最新版本');
+  if (raw === 1) return t('Gui.Update.HaveUpdate', '有新版本可用');
+  if (raw === 'checking') return '检查更新中...';
+  if (raw === 'start' || raw === 'wait' || raw === 'run update') return '正在更新...';
+  if (raw === 'finish' || raw === 'reload') return '更新完成';
+  if (raw === 'failed') return '更新失败';
+  return String(raw);
+}
+
+async function toggleAutoUpdate(ev: Event) {
+  const checked = (ev.target as HTMLInputElement).checked;
+  try {
+    const res = await saveFrontendUpdaterConfig({ auto_update: checked });
+    feUpdater.value = res;
+    showToast(checked ? '已开启启动时自动更新' : '已关闭启动时自动更新', 'success');
+  } catch (err: any) {
+    showToast(err?.message || '保存自动更新设置失败', 'error');
   }
 }
 
@@ -83,11 +116,20 @@ async function checkFeUpdate() {
 
 async function applyFeUpdate() {
   applyingFeUpdate.value = true;
+  restartStalled.value = false;
+  if (restartStallTimer) {
+    clearTimeout(restartStallTimer);
+    restartStallTimer = null;
+  }
   try {
     const res = await applyFrontendUpdate();
     feUpdater.value = res;
     if (res.update_ready) {
       showToast('前端更新包已就绪，正在自动替换文件并重启...', 'success');
+      postDesktopCommand('prepare-for-update');
+      restartStallTimer = setTimeout(() => {
+        restartStalled.value = true;
+      }, 12000);
     } else if (res.error) {
       showToast(res.error, 'error');
     }
@@ -100,6 +142,13 @@ async function applyFeUpdate() {
 
 onMounted(() => {
   if (props.mode === 'updater') refreshUpdater();
+});
+
+onUnmounted(() => {
+  if (restartStallTimer) {
+    clearTimeout(restartStallTimer);
+    restartStallTimer = null;
+  }
 });
 
 watch(
@@ -254,6 +303,25 @@ const schemeOptions: Array<{ value: ColorSchemePreference; label: string }> = [
         </button>
       </div>
 
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-(--text-secondary)">
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            class="accent-(--accent-primary) cursor-pointer"
+            :checked="feUpdater.auto_update !== false"
+            @change="toggleAutoUpdate"
+          />
+          <span>启动时自动检查并更新（ALAS 本体 + ALAS Lite）</span>
+        </label>
+        <span v-if="autoUpdateInfo" class="font-mono text-[11px] text-(--text-muted)">
+          {{
+            autoUpdateInfo.running
+              ? '启动自动更新检查中...'
+              : `启动检查：本体(${autoUpdateInfo.core_status}) / 本项目(${autoUpdateInfo.frontend_status})`
+          }}
+        </span>
+      </div>
+
       <div
         v-if="feUpdater.latest_version || feUpdater.error || feUpdater.update_ready"
         class="rounded-lg bg-(--surface-elevated) px-3 py-2.5 text-xs flex flex-col gap-2"
@@ -297,7 +365,11 @@ const schemeOptions: Array<{ value: ColorSchemePreference; label: string }> = [
         </div>
 
         <p v-if="feUpdater.update_ready" class="m-0 text-emerald-600 dark:text-emerald-300 font-medium">
-          更新包已就绪，正在后台替换文件并重启 ALAS Lite，请稍候...
+          {{
+            restartStalled
+              ? '后台替换尚未拉起新窗口，请手动关闭并重新打开 ALAS Lite（详情见 log/lite_updater_apply.log）。'
+              : '更新包已就绪，正在后台替换文件并重启 ALAS Lite，请稍候...'
+          }}
         </p>
         <p v-if="feUpdater.error" class="m-0 text-amber-600 dark:text-amber-300">
           {{ feUpdater.error }}
@@ -326,13 +398,7 @@ const schemeOptions: Array<{ value: ColorSchemePreference; label: string }> = [
               : 'bg-(--surface-elevated) text-(--text-secondary)'
           "
         >
-          {{
-            updaterInfo.state === 0
-              ? t('Gui.Update.UpToDate', '已是最新版本')
-              : updaterInfo.state === 1
-                ? t('Gui.Update.HaveUpdate', '有新版本可用')
-                : String(updaterInfo.state)
-          }}
+          {{ coreStateLabel(updaterInfo.state) }}
         </span>
       </div>
 

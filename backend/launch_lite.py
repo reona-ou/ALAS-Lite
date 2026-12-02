@@ -46,7 +46,11 @@ def _ensure_first_run_deploy(root: Path) -> None:
         deploy_file.write_text(text, encoding="utf-8")
 
 
-def build_alas_lite_app(dist_dir: Optional[Path] = None, force_standalone: bool = False):
+def build_alas_lite_app(
+    dist_dir: Optional[Path] = None,
+    force_standalone: bool = False,
+    enable_auto_update: bool = False,
+):
     from backend.standalone_runtime import create_standalone_app, read_deploy_settings
 
     resolved_dist = dist_dir or (ROOT / "dist")
@@ -55,7 +59,15 @@ def build_alas_lite_app(dist_dir: Optional[Path] = None, force_standalone: bool 
     deploy_cfg = read_deploy_settings(ROOT / "config" / "deploy.yaml")
 
     if force_standalone or not has_alas_core(ROOT):
-        return create_standalone_app(ROOT, deploy_cfg, resolved_dist), deploy_cfg
+        return (
+            create_standalone_app(
+                ROOT,
+                deploy_cfg,
+                resolved_dist,
+                enable_auto_update=enable_auto_update,
+            ),
+            deploy_cfg,
+        )
 
     if sys.platform.startswith("win") and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
@@ -83,7 +95,8 @@ def build_alas_lite_app(dist_dir: Optional[Path] = None, force_standalone: bool 
     State.init()
     reload_lang()
     has_any_instance = any(
-        not p.name.startswith("template") for p in (ROOT / "config").glob("*.json")
+        not p.name.startswith("template") and p.stem not in {"lite_updater", "shell_settings"}
+        for p in (ROOT / "config").glob("*.json")
     )
     if not has_any_instance and (ROOT / "config" / "template.json").exists():
         write_file(filepath_config("alas"), ConfigUpdater().config_update(read_file(filepath_config("template"))))
@@ -122,6 +135,7 @@ def build_alas_lite_app(dist_dir: Optional[Path] = None, force_standalone: bool 
         deep_get_fn=deep_get,
         deep_set_fn=deep_set,
         dist_dir=resolved_dist,
+        enable_auto_update=enable_auto_update,
     )
     return app, deploy_cfg
 
@@ -149,13 +163,19 @@ def main() -> None:
     parser.add_argument("--ssl-cert", type=str, default=None)
     parser.add_argument("--dist", type=str, default=str(ROOT / "dist"))
     parser.add_argument("--standalone", action="store_true")
+    parser.add_argument("--no-auto-update", action="store_true")
     parser.add_argument("--open-browser", action="store_true")
     parser.add_argument("--run", nargs="+", default=None)
     args, _ = parser.parse_known_args()
 
+    auto_update_enabled = (
+        not args.no_auto_update
+        and os.environ.get("ALAS_DISABLE_AUTO_UPDATE") != "1"
+    )
     app, deploy_cfg = build_alas_lite_app(
         dist_dir=Path(args.dist),
         force_standalone=args.standalone,
+        enable_auto_update=auto_update_enabled,
     )
 
     host = args.host or deploy_cfg.get("WebuiHost") or "127.0.0.1"

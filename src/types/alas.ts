@@ -105,6 +105,7 @@ export interface FrontendUpdaterStatus {
   current_version: string;
   mode: string;
   repository: string;
+  auto_update?: boolean;
   latest_version?: string | null;
   has_update: boolean;
   release_name?: string | null;
@@ -118,4 +119,13 @@ export interface FrontendUpdaterStatus {
   update_ready?: boolean;
   can_apply_update?: boolean;
   error?: string | null;
+}
+
+export interface AutoUpdateStatus {
+  enabled: boolean;
+  running: boolean;
+  core_status: string;
+  core_message: string;
+  frontend_status: string;
+  frontend_message: string;
 }

@@ -388,3 +388,129 @@ def test_frontend_updater_routes(tmp_path: Path) -> None:
         assert r_apply.json()["update_ready"] is True
         assert len(applied) == 1
         assert applied[0][3] == "<html>v0.2.0</html>"
+
+
+def test_frontend_updater_migration_and_startup_auto_update(tmp_path: Path) -> None:
+    import time
+
+    cfg_dir = tmp_path / "config"
+    schemas_dir = tmp_path / "schemas"
+    dist_dir = tmp_path / "dist"
+    cfg_dir.mkdir(parents=True)
+    schemas_dir.mkdir(parents=True)
+    dist_dir.mkdir(parents=True)
+    (cfg_dir / "alas.json").write_text("{}", encoding="utf-8")
+    # Simulate legacy config/lite_updater.json that previously polluted alas_instance()
+    (cfg_dir / "lite_updater.json").write_text(
+        json.dumps({"repository": "tester/ALAS-Lite"}), encoding="utf-8"
+    )
+    (schemas_dir / "version.json").write_text(json.dumps({"app_version": "0.1.0"}), encoding="utf-8")
+    (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr("dist/index.html", "<html>v0.2.0</html>")
+        # Intentionally older app_version inside zip to test _sync_staged_version
+        zf.writestr("schemas/version.json", json.dumps({"app_version": "0.1.0"}))
+    zip_bytes = zip_buf.getvalue()
+
+    release_payload = {
+        "tag_name": "v0.2.0",
+        "name": "ALAS-Lite v0.2.0",
+        "body": "Auto update test",
+        "assets": [
+            {
+                "name": "ALAS-Lite-Overlay.zip",
+                "browser_download_url": "https://example.invalid/ALAS-Lite-Overlay.zip",
+                "size": len(zip_bytes),
+            }
+        ],
+    }
+
+    def fake_http_get(url: str, timeout: int = 10) -> bytes:
+        if "releases/latest" in url:
+            return json.dumps(release_payload).encode("utf-8")
+        if url.endswith("ALAS-Lite-Overlay.zip"):
+            return zip_bytes
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    staged_versions: List[str] = []
+
+    def fake_spawn(staged: Path, dest: Path, relaunch: bool) -> None:
+        vdata = json.loads((staged / "schemas" / "version.json").read_text(encoding="utf-8"))
+        staged_versions.append(vdata["app_version"])
+
+    fe_upd = FrontendUpdater(tmp_path, http_get_fn=fake_http_get, spawn_apply_fn=fake_spawn)
+    # Legacy file must have been migrated to config/alas_lite/updater.json and removed
+    assert not (cfg_dir / "lite_updater.json").exists()
+    assert (cfg_dir / "alas_lite" / "updater.json").exists()
+    assert fe_upd.repository == "tester/ALAS-Lite"
+    assert fe_upd.auto_update is True
+
+    class FakeCoreUpdater:
+        def __init__(self) -> None:
+            self.state: Any = 0
+            self.has_update = False
+            self.checked = False
+            self.updated = False
+
+        def check_update(self) -> None:
+            self.checked = True
+            self.state = 1
+            self.has_update = True
+
+        def update(self) -> bool:
+            return True
+
+        def run_update(self) -> None:
+            self.updated = True
+            self.state = "finish"
+            self.has_update = False
+
+    core_upd = FakeCoreUpdater()
+    state_obj = SimpleNamespace(
+        deploy_config=SimpleNamespace(Password=None, Language="zh-CN", Theme="default", EnableReload=False),
+        electron=False,
+    )
+    app = create_lite_app(
+        process_manager_cls=FakeProcessManager,
+        config_cls=lambda n, task=None: SimpleNamespace(data={}),
+        config_updater_cls=object,
+        updater=core_upd,
+        state=state_obj,
+        alas_instance_fn=lambda: ["alas"],
+        alas_template_fn=lambda: ["template-alas"],
+        get_config_mod_fn=lambda n: "alas",
+        filepath_config_fn=lambda n, m="alas": str(cfg_dir / f"{n}.json"),
+        filepath_args_fn=lambda n, m="alas": str(ARG_DIR / f"{n}.json"),
+        filepath_i18n_fn=lambda l, m="alas": str(I18N_DIR / f"{l}.json"),
+        read_file_fn=lambda p: json.loads(Path(p).read_text(encoding="utf-8")),
+        write_file_fn=lambda p, d: Path(p).write_text(json.dumps(d), encoding="utf-8"),
+        deep_get_fn=_deep_get,
+        deep_set_fn=_deep_set,
+        dist_dir=dist_dir,
+        frontend_updater=fe_upd,
+        enable_auto_update=True,
+        auto_update_delay=0.0,
+    )
+
+    with TestClient(app) as client:
+        deadline = time.time() + 3.0
+        auto_st = {}
+        while time.time() < deadline:
+            auto_st = client.get("/api/updater/auto-status").json()
+            if not auto_st.get("running"):
+                break
+            time.sleep(0.05)
+
+        assert core_upd.checked is True
+        assert core_upd.updated is True
+        assert auto_st["core_status"] == "updated"
+        assert auto_st["frontend_status"] == "update_ready"
+        assert staged_versions == ["0.2.0"]
+        # Loop guard should prevent immediate second auto-apply for the same version
+        assert fe_upd.should_auto_apply() is False
+
+        cfg_res = client.post("/api/updater/frontend/config", json={"auto_update": False})
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["auto_update"] is False

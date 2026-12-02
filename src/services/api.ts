@@ -1,4 +1,5 @@
 import type {
+  AutoUpdateStatus,
   FrontendUpdaterStatus,
   InstanceSummary,
   SchedulerResponse,
@@ -159,15 +160,26 @@ export async function triggerUpdaterAction(action: 'check' | 'run' | 'cancel'): 
   return request(`/api/updater/${action}`, { method: 'POST' });
 }
 
+export async function fetchAutoUpdateStatus(): Promise<AutoUpdateStatus> {
+  return request('/api/updater/auto-status');
+}
+
 export async function fetchFrontendUpdaterStatus(): Promise<FrontendUpdaterStatus> {
   return request('/api/updater/frontend');
 }
 
-export async function saveFrontendUpdaterRepo(repository: string): Promise<FrontendUpdaterStatus> {
+export async function saveFrontendUpdaterConfig(payload: {
+  repository?: string;
+  auto_update?: boolean;
+}): Promise<FrontendUpdaterStatus> {
   return request('/api/updater/frontend/config', {
     method: 'POST',
-    body: JSON.stringify({ repository }),
+    body: JSON.stringify(payload),
   });
+}
+
+export async function saveFrontendUpdaterRepo(repository: string): Promise<FrontendUpdaterStatus> {
+  return saveFrontendUpdaterConfig({ repository });
 }
 
 export async function checkFrontendUpdate(repository?: string): Promise<FrontendUpdaterStatus> {

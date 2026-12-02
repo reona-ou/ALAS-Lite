@@ -102,11 +102,22 @@ def create_lite_app(
     deep_set_fn: Any,
     dist_dir: Any = "dist",
     frontend_updater: Any = None,
+    enable_auto_update: bool = False,
+    auto_update_delay: float = 1.5,
 ) -> Starlette:
     """Create a Starlette ASGI app exposing /api/*, /ws/*, and static SPA assets."""
     hub = LogHub(get_manager=process_manager_cls.get_manager)
     fe_updater = frontend_updater or FrontendUpdater(Path(dist_dir).resolve().parent)
     schema_etag_cache: Dict[str, Tuple[str, bytes]] = {}
+    auto_update_state: Dict[str, Any] = {
+        "enabled": bool(enable_auto_update and fe_updater.auto_update),
+        "running": bool(enable_auto_update and fe_updater.auto_update),
+        "core_status": "idle",
+        "core_message": "",
+        "frontend_status": "idle",
+        "frontend_message": "",
+    }
+    auto_update_task: Optional[asyncio.Task[None]] = None
 
     def _require_auth(request: Request) -> Optional[Response]:
         password = getattr(state.deploy_config, "Password", None)
@@ -459,7 +470,7 @@ def create_lite_app(
         return {
             "state": state_val,
             "has_update": has_update,
-            "app_version": "0.1.0",
+            "app_version": fe_updater.current_version,
             "branch": branch,
             "repository": repo,
             "local": local_commit,
@@ -502,7 +513,17 @@ def create_lite_app(
         if err:
             return err
         body = await request.json()
-        return JSONResponse(fe_updater.set_repository(str(body.get("repository", ""))))
+        raw_repo = str(body["repository"]) if "repository" in body else None
+        auto_update = bool(body["auto_update"]) if "auto_update" in body else None
+        res = fe_updater.set_config(raw_repo=raw_repo, auto_update=auto_update)
+        auto_update_state["enabled"] = bool(enable_auto_update and fe_updater.auto_update)
+        return JSONResponse(res)
+
+    async def api_auto_update_status(request: Request) -> Response:
+        err = _require_auth(request)
+        if err:
+            return err
+        return JSONResponse(dict(auto_update_state))
 
     async def api_frontend_updater_check(request: Request) -> Response:
         err = _require_auth(request)
@@ -566,6 +587,7 @@ def create_lite_app(
         Route("/api/instances/{name}/logs/clear", api_clear_logs, methods=["POST"]),
         Route("/api/meta/schema", api_get_schema, methods=["GET"]),
         Route("/api/updater", api_updater_status, methods=["GET"]),
+        Route("/api/updater/auto-status", api_auto_update_status, methods=["GET"]),
         Route("/api/updater/frontend", api_frontend_updater_status, methods=["GET"]),
         Route("/api/updater/frontend/config", api_frontend_updater_config, methods=["POST"]),
         Route("/api/updater/frontend/check", api_frontend_updater_check, methods=["POST"]),
@@ -595,17 +617,111 @@ def create_lite_app(
 
         routes.append(Route("/{path:path}", spa_fallback, methods=["GET"]))
 
+    async def _run_startup_auto_update() -> None:
+        try:
+            if auto_update_delay > 0:
+                await asyncio.sleep(auto_update_delay)
+
+            if not fe_updater.auto_update:
+                auto_update_state["enabled"] = False
+                auto_update_state["core_status"] = "skipped"
+                auto_update_state["frontend_status"] = "skipped"
+                return
+
+            loop = asyncio.get_event_loop()
+
+            # 1. Check & auto-update ALAS core
+            if hasattr(updater, "check_update") and hasattr(updater, "run_update") and hasattr(updater, "update"):
+                auto_update_state["core_status"] = "checking"
+                try:
+                    await loop.run_in_executor(None, updater.check_update)
+                    if getattr(updater, "state", 0) == 1:
+                        any_running = any(
+                            getattr(process_manager_cls.get_manager(name), "alive", False)
+                            for name in alas_instance_fn()
+                        )
+                        if any_running:
+                            auto_update_state["core_status"] = "skipped"
+                            auto_update_state["core_message"] = "已有实例运行中，跳过自动更新 ALAS 本体。"
+                        else:
+                            auto_update_state["core_status"] = "updating"
+                            await loop.run_in_executor(None, updater.run_update)
+                            st = getattr(updater, "state", 0)
+                            if st in ("finish", 0, "reload"):
+                                schema_etag_cache.clear()
+                                auto_update_state["core_status"] = "updated"
+                                auto_update_state["core_message"] = "ALAS 本体已自动更新至最新版本。"
+                            else:
+                                auto_update_state["core_status"] = "failed"
+                                auto_update_state["core_message"] = "ALAS 本体自动更新失败，请查看更新器详情。"
+                    else:
+                        auto_update_state["core_status"] = "up_to_date"
+                except Exception as exc:
+                    auto_update_state["core_status"] = "failed"
+                    auto_update_state["core_message"] = f"ALAS 本体自动检查失败：{exc}"
+            else:
+                auto_update_state["core_status"] = "skipped"
+
+            # 2. Check & auto-update ALAS-Lite frontend & shell
+            if fe_updater.repository:
+                auto_update_state["frontend_status"] = "checking"
+                try:
+                    await loop.run_in_executor(None, fe_updater.check_update)
+                    if fe_updater.should_auto_apply():
+                        target_ver = fe_updater.latest_version or ""
+                        fe_updater.mark_auto_applied(target_ver)
+                        auto_update_state["frontend_status"] = "updating"
+                        await loop.run_in_executor(None, fe_updater.apply_update)
+                        if fe_updater.update_ready:
+                            auto_update_state["frontend_status"] = "update_ready"
+                            auto_update_state["frontend_message"] = (
+                                f"ALAS Lite v{target_ver} 已就绪，正在自动替换并重启..."
+                            )
+                        else:
+                            auto_update_state["frontend_status"] = "failed"
+                            auto_update_state["frontend_message"] = fe_updater.error or "ALAS Lite 自动更新失败。"
+                    elif fe_updater.has_update:
+                        auto_update_state["frontend_status"] = "skipped"
+                        auto_update_state["frontend_message"] = "近期已尝试自动更新，已跳过以避免重复重启。"
+                    elif fe_updater.error:
+                        auto_update_state["frontend_status"] = "failed"
+                        auto_update_state["frontend_message"] = str(fe_updater.error)
+                    else:
+                        auto_update_state["frontend_status"] = "up_to_date"
+                except Exception as exc:
+                    auto_update_state["frontend_status"] = "failed"
+                    auto_update_state["frontend_message"] = f"ALAS Lite 自动更新失败：{exc}"
+            else:
+                auto_update_state["frontend_status"] = "skipped"
+        except asyncio.CancelledError:
+            raise
+        finally:
+            auto_update_state["running"] = False
+
+    async def _on_startup() -> None:
+        nonlocal auto_update_task
+        hub.start()
+        if enable_auto_update:
+            auto_update_task = asyncio.create_task(_run_startup_auto_update())
+
+    async def _on_shutdown() -> None:
+        if auto_update_task is not None and not auto_update_task.done():
+            auto_update_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await auto_update_task
+        await hub.stop()
+
     starlette_params = inspect.signature(Starlette.__init__).parameters
     if "on_startup" in starlette_params:
-        app = Starlette(routes=routes, on_startup=[hub.start], on_shutdown=[hub.stop])
+        app = Starlette(routes=routes, on_startup=[_on_startup], on_shutdown=[_on_shutdown])
     else:
         @contextlib.asynccontextmanager
         async def lifespan(_app: Starlette) -> AsyncIterator[None]:
-            hub.start()
+            await _on_startup()
             try:
                 yield
             finally:
-                await hub.stop()
+                await _on_shutdown()
 
         app = Starlette(routes=routes, lifespan=lifespan)
 

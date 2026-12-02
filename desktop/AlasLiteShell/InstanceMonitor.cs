@@ -17,9 +17,11 @@ public sealed partial class InstanceMonitor : IDisposable
     private bool _baselineReady;
     private int _lastRunningCount = -1;
     private int _lastErrorCount = -1;
+    private bool _updateReadyNotified;
 
     public event Action<string, string>? TaskInterrupted;
     public event Action<int, int>? StatusSummaryChanged;
+    public event Action? UpdateReadyDetected;
 
     [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s*\|\s*(CRITICAL|ERROR|WARNING|INFO|DEBUG)\s*\|\s*(.*)$")]
     private static partial Regex LogLineRegex();
@@ -125,12 +127,37 @@ public sealed partial class InstanceMonitor : IDisposable
             StatusSummaryChanged?.Invoke(runningCount, errorCount);
         }
 
-        if (newlyErrored == null) return;
-
-        foreach (var instanceName in newlyErrored)
+        if (newlyErrored != null)
         {
-            var summary = await FetchErrorSummaryAsync(instanceName, ct);
-            TaskInterrupted?.Invoke(instanceName, summary);
+            foreach (var instanceName in newlyErrored)
+            {
+                var summary = await FetchErrorSummaryAsync(instanceName, ct);
+                TaskInterrupted?.Invoke(instanceName, summary);
+            }
+        }
+
+        await CheckFrontendUpdateReadyAsync(ct);
+    }
+
+    private async Task CheckFrontendUpdateReadyAsync(CancellationToken ct)
+    {
+        if (_updateReadyNotified) return;
+        try
+        {
+            using var resp = await _http.GetAsync($"{_baseUrl}/api/updater/frontend", ct);
+            if (!resp.IsSuccessStatusCode) return;
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            if (doc.RootElement.TryGetProperty("update_ready", out var readyEl) &&
+                readyEl.ValueKind == JsonValueKind.True)
+            {
+                _updateReadyNotified = true;
+                UpdateReadyDetected?.Invoke();
+            }
+        }
+        catch
+        {
+            // Ignore transient polling failures
         }
     }
 
