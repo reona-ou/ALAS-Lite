@@ -121,6 +121,28 @@ def create_lite_app(
     auto_update_task: Optional[asyncio.Task[None]] = None
     shutdown_ran = False
 
+    def _clear_update_event() -> None:
+        """Drop a stale ALAS updater event before/after spawning an instance.
+
+        Upstream ALAS restarts the whole webui after a core update, which drops the
+        event object along with `Updater.join`. ALAS Lite runs in-process
+        (`State.restart_event is None`), so a finished update takes the `state="finish"`
+        branch in `Updater._run_update` and leaves `updater.event` set forever. The
+        event is a multiprocessing Manager Event handed to every new process as
+        `AzurLaneAutoScript.stop_event`, so each later start exits within a few ms:
+        `Update event detected` -> `[alas] exited. Reason: Finish`.
+        """
+        ev = getattr(updater, "event", None)
+        if ev is None:
+            return
+        # Keep the event while an update really holds the instances down.
+        if getattr(updater, "state", 0) in ("start", "wait", "run update"):
+            return
+        try:
+            ev.clear()
+        except Exception:
+            pass
+
     def _run_shutdown_hook() -> None:
         nonlocal shutdown_ran
         if shutdown_ran:
@@ -237,6 +259,7 @@ def create_lite_app(
         pm = process_manager_cls.get_manager(name)
         if not pm.alive:
             loop = asyncio.get_event_loop()
+            _clear_update_event()
             ev = getattr(updater, "event", None)
             await loop.run_in_executor(None, lambda: pm.start(None, ev=ev))
         return JSONResponse({"name": name, "state": pm.state})
@@ -526,6 +549,7 @@ def create_lite_app(
             await loop.run_in_executor(None, updater.check_update)
         elif action == "run" and hasattr(updater, "run_update"):
             await loop.run_in_executor(None, updater.run_update)
+            _clear_update_event()
         elif action == "cancel" and hasattr(updater, "cancel"):
             await loop.run_in_executor(None, updater.cancel)
         return JSONResponse(_build_updater_payload())
@@ -676,6 +700,7 @@ def create_lite_app(
                             auto_update_state["core_status"] = "updating"
                             await loop.run_in_executor(None, updater.run_update)
                             st = getattr(updater, "state", 0)
+                            _clear_update_event()
                             if st in ("finish", 0, "reload"):
                                 schema_etag_cache.clear()
                                 auto_update_state["core_status"] = "updated"
